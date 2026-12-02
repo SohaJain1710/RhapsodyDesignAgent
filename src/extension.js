@@ -546,6 +546,25 @@ async function runUnifiedGraph(component, requirementIds, requirementTexts, resu
         return;
     }
 
+    // The SRS package name exists in several places: this is a question, not an error
+    if (output.srs_choice && output.srs_suggestions && output.srs_suggestions.length) {
+        const places = output.srs_suggestions;
+        const name = places[0].name;
+        let t = `\n---\n## 📍 Choose the SRS package\n\n` +
+                `\`${name}\` exists in **${places.length} places**. Choose the one for **${component}**:\n\n`;
+        places.forEach((x, i) => { t += `${i + 1}. \`${x.path}\`\n`; });
+        t += `\nOr type it yourself: \`@rhapsody /design ${component} srs="<path>"\`` +
+             ` (e.g. \`srs="${places[0].path}"\`).`;
+        stream.markdown(t);
+        places.forEach((x, i) => {
+            const where = String(x.path).split('::').slice(0, -1).join('::');
+            stream.button({ command: 'rhapsody.design.source',
+                            title: `${i + 1} · ${where}`,
+                            arguments: [component, 'rhapsody', x.path] });
+        });
+        return;
+    }
+
     stream.markdown(`\n---\n### ${output.success ? '✅' : '⚠️'} ${output.summary || 'Done.'}`);
     renderChangeSummary(stream, output);
     if (output.skipped_usecases && output.skipped_usecases.length && output.applied_usecases && output.applied_usecases.length) {

@@ -84,6 +84,7 @@ class DesignState(TypedDict):
     op_ad_feedback   : dict        # {op: reviewer feedback} → regenerate only these Operation ADs
     skipped_usecases : list        # already designed use cases the user chose not to redesign
     srs_suggestions  : list        # closest SRS package names when none matched
+    srs_choice       : bool        # srs_suggestions are the places of ONE ambiguous name
     context_req_map  : dict        # requirement links of the Analysis AD BEFORE this run
     change_log       : Annotated[list, operator.add]   # what each apply really changed
     op_ads_replace   : list        # op names whose AD the reviewer edited (replace existing AD)
@@ -731,6 +732,7 @@ def ingest_node(state: DesignState) -> dict:
                 log.step("ingest", msg)
                 from read_all_requirements import package_kind
                 return {"errors": [msg], "requirements": [], "use_cases": use_cases,
+                        "srs_choice": True,
                         "srs_suggestions": [{"name": p.split("::")[-1], "path": p,
                                              "kind": package_kind(p)} for p in paths]}
             if srs_names and not requirements:
@@ -2264,7 +2266,7 @@ def _run_graph(graph_input, config, write_output, component: str, label: str) ->
     Used for BOTH the initial run and every resume, so a resume that reaches the
     next human-review gate is reported as 'interrupted', not as 'completed'."""
     errors, new_ops, op_ads, approved, applied = [], [], [], None, []
-    srs_suggestions = []
+    srs_suggestions, srs_choice = [], False
     changes: dict = {}
 
     def _merge_change(entry):
@@ -2312,6 +2314,7 @@ def _run_graph(graph_input, config, write_output, component: str, label: str) ->
                     approved = node_data["approved"]
                 applied += node_data.get("applied_usecases", []) or []
                 srs_suggestions = node_data.get("srs_suggestions") or srs_suggestions
+                srs_choice = bool(node_data.get("srs_choice")) or srs_choice
                 for entry in node_data.get("change_log", []) or []:
                     _merge_change(entry)
 
@@ -2353,6 +2356,7 @@ def _run_graph(graph_input, config, write_output, component: str, label: str) ->
     write_output(
         "completed",
         srs_suggestions = srs_suggestions,
+        srs_choice     = srs_choice,
         **_summary_fields(),
         skipped_usecases = skipped,
         success        = len(errors) == 0,
