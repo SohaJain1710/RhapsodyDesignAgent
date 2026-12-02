@@ -179,6 +179,38 @@ def _component_short_name(component_name: str) -> str:
 # Explicit SRS package name(s) per component (set when the user gives "srs=...")
 _SRS_OVERRIDE: dict = {}
 _PKG_CACHE: dict = {}
+# {component: {package name: [full paths]}} when a name exists in several places
+LAST_AMBIGUITY: dict = {}
+
+
+def _norm_name(text: str) -> str:
+    """Name for matching: lower case, no separators, common abbreviations unified
+    ('CustSwitchMgmt' == 'CustSwitchMgt' == 'Cust_Switch_Management')."""
+    import re
+    t = re.sub(r"[^a-z0-9]", "", str(text).lower())
+    for long, short in (("management", "mgt"), ("mgmt", "mgt"), ("mngt", "mgt"),
+                        ("manager", "mgr")):
+        t = t.replace(long, short)
+    return t
+
+
+def _split_ambiguous(component_name: str, hits: list) -> list:
+    """Same package NAME at several paths = different projects/versions -> do not
+    merge them; remember the ambiguity and drop those hits. Different names
+    (e.g. ..._Part1 / ..._Part2) are all kept."""
+    by_name = {}
+    for pkg, path in hits:
+        by_name.setdefault(pkg.name.lower(), []).append((pkg, path))
+    keep, amb = [], {}
+    for name, items in by_name.items():
+        if len({p for _, p in items}) > 1:
+            amb[items[0][0].name] = [p for _, p in items]
+        else:
+            keep += items
+    if amb:
+        LAST_AMBIGUITY[component_name] = amb
+        print(f"[ReadAllReq] Ambiguous SRS package name(s): {amb}", file=sys.stderr)
+    return [] if amb else keep
 
 
 def _norm_srs_names(srs_names) -> list:
@@ -318,11 +350,13 @@ def find_srs_packages(project, component_name, srs_names=None):
                 set_srs_names() for the component.
     Without names: SRS packages whose name contains the component's short name.
     Returns [(package, full path), ...]."""
+    LAST_AMBIGUITY.pop(component_name, None)
     wanted = _norm_srs_names(srs_names) or _SRS_OVERRIDE.get(component_name, [])
     if wanted:
-        return _find_named_srs(project, wanted)
-    short = _component_short_name(component_name).lower()
-    found = [(p, path) for p, path in _srs_candidates(project) if short in p.name.lower()]
+        return _split_ambiguous(component_name, _find_named_srs(project, wanted))
+    short = _norm_name(_component_short_name(component_name))
+    found = [(p, path) for p, path in _srs_candidates(project) if short in _norm_name(p.name)]
+    found = _split_ambiguous(component_name, found)
     if not found:
         print(f"[ReadAllReq] No SRS package matching '{short}' in the model. "
               f"Available: {list_srs_packages(project)}", file=sys.stderr)
@@ -344,7 +378,9 @@ def _find_named_srs(project, wanted: list) -> list:
         else:
             hits, name_part = [], low
         hits = hits or [x for x in pkgs if x[0].name.lower() == name_part]           # exact, anywhere
-        hits = hits or [x for x in cands if name_part in x[0].name.lower()]          # contains, SRS pkgs
+        hits = hits or [x for x in cands if _norm_name(name_part) == _norm_name(x[0].name)]
+        hits = hits or [x for x in cands if name_part in x[0].name.lower()]                 # contains
+        hits = hits or [x for x in cands if _norm_name(name_part) in _norm_name(x[0].name)]  # contains, abbrev.
         if not hits:
             print(f"[ReadAllReq] SRS package '{name}' not found in the model", file=sys.stderr)
         for pkg, path in hits:

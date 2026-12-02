@@ -562,10 +562,16 @@ async function runUnifiedGraph(component, requirementIds, requirementTexts, resu
         const offer = sugg.filter(x => !isCust || x.kind !== 'core asset');
         const listed = sugg.filter(x => isCust && x.kind === 'core asset');
         if (offer.length) {
-            stream.markdown('\n**Closest SRS packages by name** (similarity only - check the path before using):');
+            const names = new Set(offer.map(x => x.name));
+            stream.markdown(names.size < offer.length
+                ? '\n**Choose the project** - this SRS package exists in several places:'
+                : '\n**Closest SRS packages by name** (similarity only - check the path before using):');
             offer.forEach(x => {
+                // same name in several projects -> show where (e.g. "SSG::SRS")
+                const dup = offer.filter(y => y.name === x.name).length > 1;
+                const where = dup ? ' in ' + String(x.path).split('::').slice(0, -1).join('::') : '';
                 stream.button({ command: 'rhapsody.design.source',
-                                title: 'Use ' + x.name + (x.kind ? ` (${x.kind})` : ''),
+                                title: 'Use ' + x.name + where + (x.kind && !dup ? ` (${x.kind})` : ''),
                                 arguments: [component, 'rhapsody', x.path || x.name] });
             });
         }

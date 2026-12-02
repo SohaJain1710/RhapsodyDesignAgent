@@ -718,6 +718,28 @@ def ingest_node(state: DesignState) -> dict:
             srs_given = (state.get("srs_name") or "").strip()
             requirements, srs_names = collect_all_requirements(project, component_name,
                                                                srs_names=srs_given or None)
+            from read_all_requirements import LAST_AMBIGUITY
+            amb = LAST_AMBIGUITY.get(component_name) or {}
+            if not srs_names and amb:
+                # same SRS package name in several projects: never merge - ask which one
+                paths = [p for ps in amb.values() for p in ps]
+                msg = (f"SRS package name {', '.join(repr(n) for n in amb)} exists in "
+                       f"{len(paths)} places (different projects). Choose one - start again with "
+                       f"/design {component_name} srs=\"<full path>\", e.g. srs=\"{paths[0]}\". "
+                       f"Places: " + "; ".join(paths))
+                print(f"[Ingest] ERROR: {msg}")
+                log.step("ingest", msg)
+                from read_all_requirements import package_kind
+                return {"errors": [msg], "requirements": [], "use_cases": use_cases,
+                        "srs_suggestions": [{"name": p.split("::")[-1], "path": p,
+                                             "kind": package_kind(p)} for p in paths]}
+            if srs_names and not requirements:
+                msg = (f"SRS package {', '.join(srs_names)} contains no requirements that could "
+                       f"be read. If it is shown as '(U)' in the Rhapsody browser, the unit is not "
+                       f"loaded - load it (right-click > Load) and try again.")
+                print(f"[Ingest] ERROR: {msg}")
+                log.step("ingest", msg)
+                return {"errors": [msg], "requirements": [], "use_cases": use_cases}
             if not srs_names:
                 from read_all_requirements import (list_srs_packages, suggest_srs_packages,
                                                    component_kind)
