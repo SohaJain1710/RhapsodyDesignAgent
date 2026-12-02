@@ -178,15 +178,16 @@ def _component_short_name(component_name: str) -> str:
 
 # Explicit SRS package name(s) per component (set when the user gives "srs=...")
 _SRS_OVERRIDE: dict = {}
+_PKG_CACHE: dict = {}
 
 
 def _norm_srs_names(srs_names) -> list:
+    """Names (or full paths like 'CustRequirements::STLA::SRS_X') as given."""
     if not srs_names:
         return []
     if isinstance(srs_names, str):
         srs_names = srs_names.split(",")
-    # accept full paths like "AB12Requirements::SRS::SRS_SDM_X"
-    return [str(n).strip().strip('"').split("::")[-1].strip() for n in srs_names if str(n).strip()]
+    return [str(n).strip().strip('"').strip("'").strip() for n in srs_names if str(n).strip()]
 
 
 def set_srs_names(component_name: str, srs_names) -> None:
@@ -199,34 +200,65 @@ def set_srs_names(component_name: str, srs_names) -> None:
         _SRS_OVERRIDE.pop(component_name, None)
 
 
-def _srs_roots(project):
-    """[(top package, SRS package)] for every top-level package with an 'SRS' package."""
-    roots = []
+def _all_packages(project) -> list:
+    """[(package, full path)] of EVERY package in the model (cached per run).
+
+    Customer SRS packages are not always <Top>::SRS::<Name> - they can sit deeper
+    (e.g. CustRequirements::STLA::SRS::SRS_STLA_VIN_...) or under a parent that is
+    not named 'SRS', so the whole model is searched."""
     try:
-        tops = [project.packages.Item(i) for i in range(1, project.packages.Count + 1)]
-    except Exception as e:
-        print(f"[ReadAllReq] Cannot search packages: {e}", file=sys.stderr)
-        return roots
-    for top in tops:
-        try:
-            for j in range(1, top.packages.Count + 1):
-                if top.packages.Item(j).name == "SRS":
-                    roots.append((top, top.packages.Item(j)))
-        except Exception:
-            pass
-    return roots
+        key = str(project.GUID)
+    except Exception:
+        key = id(project)
+    if key in _PKG_CACHE:
+        return _PKG_CACHE[key]
+    pkgs = []
+    try:                                    # fast path: one Rhapsody call
+        nested = project.getNestedElementsByMetaClass("Package", 1)
+        for i in range(1, nested.Count + 1):
+            p = nested.Item(i)
+            try:
+                path = p.getFullPathName()
+            except Exception:
+                path = p.name
+            pkgs.append((p, path))
+    except Exception:
+        def walk(parent, prefix, depth):     # fallback: walk the package tree
+            if depth > 15:
+                return
+            try:
+                children = [parent.packages.Item(i) for i in range(1, parent.packages.Count + 1)]
+            except Exception:
+                return
+            for c in children:
+                path = f"{prefix}::{c.name}" if prefix else c.name
+                pkgs.append((c, path))
+                walk(c, path, depth + 1)
+        walk(project, "", 0)
+    _PKG_CACHE[key] = pkgs
+    return pkgs
+
+
+def _srs_candidates(project) -> list:
+    """[(package, full path)] of SRS packages anywhere in the model: packages whose
+    name starts with 'SRS' and children of any package named 'SRS'. Only the
+    outermost one counts (chapter packages inside an SRS package do not)."""
+    pkgs = _all_packages(project)
+    srs_parents = {path for p, path in pkgs if p.name == "SRS"}
+    cands = []
+    for p, path in pkgs:
+        if p.name == "SRS":
+            continue
+        parent = path.rsplit("::", 1)[0] if "::" in path else ""
+        if p.name.upper().startswith("SRS") or parent in srs_parents:
+            cands.append((p, path))
+    paths = [c[1] for c in cands]
+    return [c for c in cands if not any(c[1].startswith(o + "::") for o in paths if o != c[1])]
 
 
 def list_srs_packages(project) -> list:
-    """Names of all SRS sub-packages (for error messages)."""
-    names = []
-    for top, srs in _srs_roots(project):
-        try:
-            names += [f"{top.name}::SRS::{srs.packages.Item(k).name}"
-                      for k in range(1, srs.packages.Count + 1)]
-        except Exception:
-            pass
-    return names
+    """Full paths of all SRS packages in the model (for messages)."""
+    return [path for _, path in _srs_candidates(project)]
 
 
 def _words(name: str) -> list:
@@ -238,71 +270,61 @@ def _words(name: str) -> list:
     return [p.lower() for p in parts if p and p.lower() not in ("rb", "srs") and not p.isdigit()]
 
 
-def suggest_srs_packages(project, component_name, limit: int = 5) -> list:
-    """SRS package names most similar to the component name (best first)."""
+def component_kind(component_name: str) -> str:
+    """'customer' for customer-specific components (rb_vin_CustVINManagement), else 'core asset'."""
+    return "customer" if "cust" in _words(component_name) else "core asset"
+
+
+def package_kind(path: str) -> str:
+    """'customer' if the SRS package lives under a Cust... package, else 'core asset'."""
+    return "customer" if any(seg.lower().startswith("cust") for seg in str(path).split("::")[:-1]) \
+        else "core asset"
+
+
+def suggest_srs_packages(project, component_name, limit: int = 5, kind_of: str = None) -> list:
+    """SRS packages most similar to the component name (best first), as
+    [{"name", "path", "kind"}]. Packages of the same kind as the component
+    (customer vs core asset) rank first. Name similarity only - not a recommendation."""
+    import difflib
     comp = _words(component_name)
     if not comp:
         return []
+    want_kind = component_kind(kind_of or component_name)
     abbrev = comp[0] if len(comp) > 1 else ""          # e.g. 'dcs' in rb_dcs_...
     scored = []
-    for label in list_srs_packages(project):
-        name = label.split("::")[-1]
+    for _, path in _srs_candidates(project):
+        name = path.split("::")[-1]
         words = _words(name)
         shared = set(comp) & set(words)
         score = sum(len(w) for w in shared if len(w) > 2)
         if abbrev and abbrev in words:
             score += 10
         # spelling similarity of the whole name (catches typos like "DataColector")
-        import difflib
         score += 20 * difflib.SequenceMatcher(None, "".join(comp), "".join(words)).ratio()
         if score > 12:
-            scored.append((score, -abs(len(words) - len(comp)), name))
-    scored.sort(reverse=True)
-    return [n for _, _, n in scored[:limit]]
+            kind = package_kind(path)
+            scored.append((kind == want_kind, score, -abs(len(words) - len(comp)),
+                           {"name": name, "path": path, "kind": kind}))
+    scored.sort(key=lambda x: x[:3], reverse=True)
+    return [x[3] for x in scored[:limit]]
 
 
 def find_srs_packages(project, component_name, srs_names=None):
-    """ALL SRS sub-packages of a component, in EVERY top-level package that has
-    an 'SRS' package (AB12Requirements, AB12Requirements_v2, CustRequirements, ...).
+    """SRS packages of a component, searched in the WHOLE model.
 
-    srs_names : explicit SRS package name(s) (when they differ from the component
-                name) — exact name match first (case-insensitive), else "contains".
-                Defaults to the names set with set_srs_names() for the component.
-    Returns [(package, "Top::SRS::Sub"), ...]."""
+    srs_names : explicit SRS package name(s) or full path(s) — exact name anywhere
+                in the model first (case-insensitive), then path suffix, else
+                "contains" among SRS packages. Defaults to the names set with
+                set_srs_names() for the component.
+    Without names: SRS packages whose name contains the component's short name.
+    Returns [(package, full path), ...]."""
     wanted = _norm_srs_names(srs_names) or _SRS_OVERRIDE.get(component_name, [])
     if wanted:
         return _find_named_srs(project, wanted)
     short = _component_short_name(component_name).lower()
-    found, seen = [], set()
-    try:
-        tops = [project.packages.Item(i) for i in range(1, project.packages.Count + 1)]
-    except Exception as e:
-        print(f"[ReadAllReq] Cannot search packages: {e}", file=sys.stderr)
-        return []
-    for top in tops:
-        try:
-            srs_list = [top.packages.Item(j) for j in range(1, top.packages.Count + 1)
-                        if top.packages.Item(j).name == "SRS"]
-        except Exception:
-            continue
-        for srs in srs_list:
-            try:
-                subs = [srs.packages.Item(k) for k in range(1, srs.packages.Count + 1)]
-            except Exception:
-                continue
-            for sub in subs:
-                try:
-                    if short not in sub.name.lower():
-                        continue
-                    key = str(sub.GUID) if getattr(sub, "GUID", None) else f"{top.name}::{sub.name}"
-                except Exception:
-                    key = f"{top.name}::{sub.name}"
-                if key in seen:
-                    continue
-                seen.add(key)
-                found.append((sub, f"{top.name}::SRS::{sub.name}"))
+    found = [(p, path) for p, path in _srs_candidates(project) if short in p.name.lower()]
     if not found:
-        print(f"[ReadAllReq] No SRS sub-package matching '{short}' in any requirements package. "
+        print(f"[ReadAllReq] No SRS package matching '{short}' in the model. "
               f"Available: {list_srs_packages(project)}", file=sys.stderr)
     else:
         print(f"[ReadAllReq] SRS packages for {component_name}: {[l for _, l in found]}",
@@ -311,23 +333,24 @@ def find_srs_packages(project, component_name, srs_names=None):
 
 
 def _find_named_srs(project, wanted: list) -> list:
-    subs = []
-    for top, srs in _srs_roots(project):
-        try:
-            subs += [(srs.packages.Item(k), f"{top.name}::SRS::{srs.packages.Item(k).name}")
-                     for k in range(1, srs.packages.Count + 1)]
-        except Exception:
-            pass
+    pkgs = _all_packages(project)
+    cands = _srs_candidates(project)
     found, seen = [], set()
     for name in wanted:
-        exact = [x for x in subs if x[0].name.lower() == name.lower()]
-        hits = exact or [x for x in subs if name.lower() in x[0].name.lower()]
+        low = name.lower()
+        if "::" in name:                    # full or partial path
+            hits = [x for x in pkgs if x[1].lower() == low or x[1].lower().endswith("::" + low)]
+            name_part = name.split("::")[-1].lower()
+        else:
+            hits, name_part = [], low
+        hits = hits or [x for x in pkgs if x[0].name.lower() == name_part]           # exact, anywhere
+        hits = hits or [x for x in cands if name_part in x[0].name.lower()]          # contains, SRS pkgs
         if not hits:
-            print(f"[ReadAllReq] SRS package '{name}' not found", file=sys.stderr)
-        for pkg, label in hits:
-            if label not in seen:
-                seen.add(label)
-                found.append((pkg, label))
+            print(f"[ReadAllReq] SRS package '{name}' not found in the model", file=sys.stderr)
+        for pkg, path in hits:
+            if path not in seen:
+                seen.add(path)
+                found.append((pkg, path))
     print(f"[ReadAllReq] SRS packages (given {wanted}): {[l for _, l in found]}", file=sys.stderr)
     return found
 

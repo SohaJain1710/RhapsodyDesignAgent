@@ -554,13 +554,27 @@ async function runUnifiedGraph(component, requirementIds, requirementTexts, resu
     if (output.errors && output.errors.length) {
         stream.markdown(`\n**Errors:**\n${output.errors.filter(e => String(e).trim()).map(e => `- ${e}`).join('\n')}`);
     }
-    // SRS package not found: one-click retry with the closest SRS packages
+    // SRS package not found: one-click retry with the closest SRS packages.
+    // A customer component never gets a one-click button for a core-asset SRS.
     if (output.srs_suggestions && output.srs_suggestions.length) {
-        stream.markdown('\n**Use one of the closest SRS packages:**');
-        output.srs_suggestions.forEach(name => {
-            stream.button({ command: 'rhapsody.design.source', title: 'Use ' + name,
-                            arguments: [component, 'rhapsody', name] });
-        });
+        const isCust = /(^|_)Cust|cust(?=[A-Z])/.test(component);
+        const sugg = output.srs_suggestions.map(x => typeof x === 'string' ? { name: x, path: x, kind: '' } : x);
+        const offer = sugg.filter(x => !isCust || x.kind !== 'core asset');
+        const listed = sugg.filter(x => isCust && x.kind === 'core asset');
+        if (offer.length) {
+            stream.markdown('\n**Closest SRS packages by name** (similarity only - check the path before using):');
+            offer.forEach(x => {
+                stream.button({ command: 'rhapsody.design.source',
+                                title: 'Use ' + x.name + (x.kind ? ` (${x.kind})` : ''),
+                                arguments: [component, 'rhapsody', x.path || x.name] });
+            });
+        }
+        if (listed.length) {
+            stream.markdown(`\n_Core-asset SRS packages with similar names (not offered for the customer component ` +
+                `\`${component}\`):_\n` + listed.map(x => `- \`${x.path}\``).join('\n') +
+                `\n\nIf the customer SRS lives elsewhere, start again with ` +
+                `\`@rhapsody /design ${component} srs=<customer SRS package>\`.`);
+        }
     }
 }
 

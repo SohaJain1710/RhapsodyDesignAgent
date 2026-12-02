@@ -719,13 +719,18 @@ def ingest_node(state: DesignState) -> dict:
             requirements, srs_names = collect_all_requirements(project, component_name,
                                                                srs_names=srs_given or None)
             if not srs_names:
-                from read_all_requirements import list_srs_packages, suggest_srs_packages
+                from read_all_requirements import (list_srs_packages, suggest_srs_packages,
+                                                   component_kind)
                 avail = list_srs_packages(project)
-                suggestions = suggest_srs_packages(project, srs_given or component_name)
-                what = (f"SRS package '{srs_given}'" if srs_given
+                suggestions = suggest_srs_packages(project, srs_given or component_name,
+                                                   kind_of=component_name)
+                what = (f"SRS package '{srs_given}' anywhere in the model" if srs_given
                         else f"an SRS package matching {component_name}")
+                closest = "; ".join(f"{x['name']} ({x['kind']}: {x['path']})" for x in suggestions)
                 msg = (f"Could not find {what}. "
-                       + (f"Closest SRS packages: {', '.join(suggestions)}. " if suggestions else "")
+                       + (f"Closest by name (similarity only - check before using; "
+                          f"{component_name} is a {component_kind(component_name)} component): "
+                          f"{closest}. " if suggestions else "")
                        + f"Start again with /design {component_name} srs=<SRS package name> "
                        + f"({len(avail)} SRS packages exist - full list in the Output panel "
                        + f"'Rhapsody DD Generator' and the debug log).")
